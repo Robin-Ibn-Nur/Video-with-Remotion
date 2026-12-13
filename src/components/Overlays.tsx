@@ -4,15 +4,23 @@ import { BENGALI_FONT, CAPTIONS, COLORS, ENGLISH_FONT } from '../theme';
 
 const HIGHLIGHT_PALETTE = [COLORS.brightGold, '#22C55E', COLORS.skyBlue];
 
+const splitGraphemes = (str: string): string[] => {
+  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
+    const segmenter = new Intl.Segmenter('bn', { granularity: 'grapheme' });
+    return Array.from(segmenter.segment(str), (s) => s.segment);
+  }
+  return Array.from(str);
+};
+
 export const SubtitleBar: React.FC = () => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
 
   const activeIndex = CAPTIONS.findIndex((c) => frame >= c.startFrame && frame <= c.endFrame);
   const active = activeIndex >= 0 ? CAPTIONS[activeIndex] : undefined;
   if (!active) return null;
 
   const rel = frame - active.startFrame;
+  const totalDur = Math.max(10, active.endFrame - active.startFrame);
   const fadeOut = interpolate(
     frame,
     [active.endFrame - 4, active.endFrame],
@@ -20,20 +28,31 @@ export const SubtitleBar: React.FC = () => {
     { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
   );
 
-  // Split each caption part into words so every word pops kinetically
-  const wordTokens: Array<{ text: string; color: string; isHighlight: boolean }> = [];
+  // Build grapheme list per part so Bengali যুক্তবর্ণ & spaces stay intact
   let highlightCounter = 0;
-  active.parts.forEach((part) => {
-    const tokens = part.text.split(/(\s+)/).filter((t) => t.length > 0);
-    tokens.forEach((tok) => {
-      if (tok.trim().length === 0) return;
-      const color = part.gold
-        ? HIGHLIGHT_PALETTE[(activeIndex + highlightCounter) % HIGHLIGHT_PALETTE.length]
-        : COLORS.white;
-      wordTokens.push({ text: tok, color, isHighlight: Boolean(part.gold) });
-    });
-    if (part.gold) highlightCounter += 1;
+  const partSegments = active.parts.map((part) => {
+    const color = part.gold
+      ? HIGHLIGHT_PALETTE[(activeIndex + highlightCounter++) % HIGHLIGHT_PALETTE.length]
+      : COLORS.white;
+    return {
+      graphemes: splitGraphemes(part.text),
+      color,
+      isHighlight: Boolean(part.gold),
+    };
   });
+
+  const totalGraphemes = partSegments.reduce((sum, p) => sum + p.graphemes.length, 0);
+  // Finish typing within ~58% of the caption duration so the full line is readable
+  const typingFrames = Math.max(12, Math.floor(totalDur * 0.58));
+  const visibleCount = Math.min(
+    totalGraphemes,
+    Math.max(1, Math.ceil((rel / typingFrames) * totalGraphemes))
+  );
+
+  const isTyping = visibleCount < totalGraphemes;
+  const cursorVisible = isTyping || Math.floor(rel / 6) % 2 === 0;
+
+  let remaining = visibleCount;
 
   return (
     <AbsoluteFill
@@ -41,55 +60,55 @@ export const SubtitleBar: React.FC = () => {
         pointerEvents: 'none',
         justifyContent: 'flex-end',
         alignItems: 'center',
-        paddingBottom: 225,
-        paddingLeft: 56,
-        paddingRight: 56,
+        paddingBottom: 220,
+        paddingLeft: 76,
+        paddingRight: 76,
       }}
     >
       <div
         style={{
           opacity: fadeOut,
-          display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: 'center',
-          alignItems: 'baseline',
-          gap: '6px 14px',
           textAlign: 'center',
-          maxWidth: 960,
+          maxWidth: 928,
+          width: '100%',
+          fontFamily: BENGALI_FONT,
+          fontSize: 44,
+          fontWeight: 700,
+          lineHeight: 1.42,
+          wordSpacing: '4px',
+          letterSpacing: 0.2,
+          textShadow:
+            '0 4px 12px rgba(0, 0, 0, 0.95), 0 8px 28px rgba(0, 0, 0, 0.9), 0 0 6px rgba(0, 0, 0, 1)',
         }}
       >
-        {wordTokens.map((word, idx) => {
-          const wordFrame = Math.max(0, rel - idx * 3);
-          const pop = spring({
-            frame: wordFrame,
-            fps,
-            config: { damping: 12, stiffness: 220, mass: 0.65 },
-          });
-          const wordOpacity = interpolate(pop, [0, 0.35], [0, 1], { extrapolateRight: 'clamp' });
-          const wordY = interpolate(pop, [0, 1], [24, 0]);
-          const wordScale = interpolate(pop, [0, 1], [0.78, word.isHighlight ? 1.06 : 1]);
+        {partSegments.map((seg, idx) => {
+          if (remaining <= 0) return null;
+          const take = Math.min(remaining, seg.graphemes.length);
+          remaining -= take;
+          const textSlice = seg.graphemes.slice(0, take).join('');
 
           return (
             <span
-              key={`${activeIndex}-${idx}-${word.text}`}
+              key={`${activeIndex}-${idx}`}
               style={{
-                display: 'inline-block',
-                opacity: wordOpacity,
-                transform: `translateY(${wordY}px) scale(${wordScale})`,
-                fontFamily: BENGALI_FONT,
-                fontSize: word.isHighlight ? 54 : 48,
-                fontWeight: 800,
-                lineHeight: 1.32,
-                color: word.color,
-                textShadow:
-                  '0 4px 12px rgba(0, 0, 0, 0.95), 0 8px 28px rgba(0, 0, 0, 0.9), 0 0 6px rgba(0, 0, 0, 1)',
-                letterSpacing: 0.2,
+                color: seg.color,
+                whiteSpace: 'pre-wrap',
               }}
             >
-              {word.text}
+              {textSlice}
             </span>
           );
         })}
+        <span
+          style={{
+            color: COLORS.skyBlue,
+            opacity: cursorVisible ? 0.9 : 0,
+            marginLeft: 2,
+            fontWeight: 600,
+          }}
+        >
+          |
+        </span>
       </div>
     </AbsoluteFill>
   );
@@ -158,7 +177,7 @@ export const HeadlineBlock: React.FC<{
           display: 'flex',
           flexWrap: 'wrap',
           justifyContent: 'center',
-          gap: '4px 14px',
+          gap: '4px 16px',
         }}
       >
         {titleWords.map((w, idx) => {
@@ -173,7 +192,7 @@ export const HeadlineBlock: React.FC<{
               style={{
                 display: 'inline-block',
                 opacity: interpolate(wp, [0, 0.35], [0, 1], { extrapolateRight: 'clamp' }),
-                transform: `translateY(${(1 - wp) * 24}px) scale(${interpolate(wp, [0, 1], [0.85, 1])})`,
+                transform: `translateY(${(1 - wp) * 24}px)`,
                 fontFamily: ENGLISH_FONT,
                 fontSize: 64,
                 fontWeight: 800,
